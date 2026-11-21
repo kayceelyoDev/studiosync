@@ -2,7 +2,10 @@
 
 use App\Ai\Agents\WebpageGenerator;
 use App\Ai\Agents\WebsiteSpecArchitect;
+use App\Enums\ProjectStatus;
 use App\Http\Controllers\GenerateAiPromtPage;
+use App\Jobs\AssembleWebsiteJob;
+use App\Jobs\GenerateWebsiteJob;
 use App\Models\Project;
 use App\Models\User;
 use App\Models\Workspace;
@@ -273,4 +276,123 @@ test('checkStatus returns json status for project owner', function () {
         'status' => 'pending',
         'html_content' => null,
     ]);
+});
+
+test('owner can restart generation for a failed project via inertia request', function () {
+    Queue::fake();
+    $user = User::factory()->create();
+    $project = Project::create([
+        'user_id' => $user->id,
+        'project_name' => 'Failed Project',
+        'preferences' => ['vibe: minimal'],
+        'generated_prompt' => '{"sections":[]}',
+        'html_content' => '<div>partial</div>',
+        'status' => ProjectStatus::Failed->value,
+    ]);
+
+    $response = $this->actingAs($user)
+        ->from('/dashboard')
+        ->post(route('projects.retry-generation', $project));
+
+    $response->assertRedirect('/dashboard');
+
+    $project->refresh();
+    expect($project->status)->toBe(ProjectStatus::Pending);
+    expect($project->generated_prompt)->toBeNull();
+    expect($project->html_content)->toBeNull();
+
+    Queue::assertPushed(GenerateWebsiteJob::class, function (GenerateWebsiteJob $job) use ($project) {
+        return $job->project->id === $project->id;
+    });
+});
+
+test('owner can restart generation for a failed project via json request', function () {
+    Queue::fake();
+    $user = User::factory()->create();
+    $project = Project::create([
+        'user_id' => $user->id,
+        'project_name' => 'Failed Json Project',
+        'preferences' => ['vibe: minimal'],
+        'status' => ProjectStatus::Failed->value,
+    ]);
+
+    $response = $this->actingAs($user)
+        ->postJson(route('projects.retry-generation', $project));
+
+    $response->assertOk()->assertJson([
+        'success' => true,
+        'project_id' => $project->id,
+        'status' => ProjectStatus::Pending->value,
+    ]);
+
+    Queue::assertPushed(GenerateWebsiteJob::class);
+});
+
+test('non-owner cannot restart generation for another users project', function () {
+    Queue::fake();
+    $owner = User::factory()->create();
+    $otherUser = User::factory()->create();
+
+    $project = Project::create([
+        'user_id' => $owner->id,
+        'project_name' => 'Owner Failed Project',
+        'preferences' => [],
+        'status' => ProjectStatus::Failed->value,
+    ]);
+
+    $this->actingAs($otherUser)
+        ->postJson(route('projects.retry-generation', $project))
+        ->assertForbidden();
+
+    Queue::assertNothingPushed();
+});
+
+test('retry generation rejects projects that are generating, completed, or deployed', function (string $status, string $deploymentStatus, int $expectedStatus) {
+    Queue::fake();
+    $user = User::factory()->create();
+
+    $project = Project::create([
+        'user_id' => $user->id,
+        'project_name' => 'Guarded Project',
+        'preferences' => [],
+        'status' => $status,
+        'deployment_status' => $deploymentStatus,
+    ]);
+
+    $this->actingAs($user)
+        ->postJson(route('projects.retry-generation', $project))
+        ->assertStatus($expectedStatus);
+
+    Queue::assertNothingPushed();
+})->with([
+    'pending' => [ProjectStatus::Pending->value, 'not_deployed', 409],
+    'generating_html' => [ProjectStatus::GeneratingHtml->value, 'not_deployed', 409],
+    'reviewing_html' => [ProjectStatus::ReviewingHtml->value, 'not_deployed', 409],
+    'completed' => [ProjectStatus::Completed->value, 'not_deployed', 422],
+    'deploying' => [ProjectStatus::Failed->value, 'deploying', 423],
+    'deployed' => [ProjectStatus::Deployed->value, 'deployed', 423],
+]);
+
+test('GenerateWebsiteJob and AssembleWebsiteJob mark project status as failed on job failure', function () {
+    $user = User::factory()->create();
+
+    $websiteProject = Project::create([
+        'user_id' => $user->id,
+        'project_name' => 'Timed Out Spec Job',
+        'preferences' => [],
+        'status' => ProjectStatus::Pending->value,
+    ]);
+
+    (new GenerateWebsiteJob($websiteProject))->failed(new RuntimeException('Timed out'));
+    expect($websiteProject->fresh()->status)->toBe(ProjectStatus::Failed);
+
+    $assembleProject = Project::create([
+        'user_id' => $user->id,
+        'project_name' => 'Timed Out Assemble Job',
+        'preferences' => [],
+        'status' => ProjectStatus::ReviewingHtml->value,
+    ]);
+
+    (new AssembleWebsiteJob($assembleProject->id, [], [], 'Timed Out Assemble Job', []))->failed(new RuntimeException('Assembly error'));
+    expect($assembleProject->fresh()->status)->toBe(ProjectStatus::Failed);
 });

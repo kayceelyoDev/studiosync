@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Enums\ProjectStatus;
 use App\Http\Requests\PreferenceFormRequest;
 use App\Jobs\GenerateWebsiteJob;
 use App\Models\AssetFolder;
@@ -140,6 +141,79 @@ class GenerateAiPromtPage extends Controller
             'status' => $statusValue,
             'html_content' => $statusValue === 'completed' ? $project->html_content : null,
         ]);
+    }
+
+    /**
+     * Restart website generation for a project whose previous generation failed.
+     */
+    public function retryGeneration(Request $request, Project $project): JsonResponse|RedirectResponse
+    {
+        if ($project->user_id !== auth()->id()) {
+            abort(403);
+        }
+
+        if ($project->isDeployed() || $project->isDeploying()) {
+            return $this->retryResponse($request, false, 'Deployed projects cannot be regenerated.', 423, 'error');
+        }
+
+        $generatingStatuses = [
+            ProjectStatus::Pending,
+            ProjectStatus::GeneratingHtml,
+            ProjectStatus::ReviewingHtml,
+            ProjectStatus::InProgress,
+        ];
+
+        if (in_array($project->status, $generatingStatuses, true)) {
+            return $this->retryResponse($request, false, 'Project generation is already in progress.', 409, 'info');
+        }
+
+        if ($project->status !== ProjectStatus::Failed) {
+            return $this->retryResponse($request, false, 'Only failed generations can be restarted.', 422, 'error');
+        }
+
+        $project->update([
+            'status' => ProjectStatus::Pending->value,
+            'generated_prompt' => null,
+            'html_content' => null,
+        ]);
+
+        GenerateWebsiteJob::dispatch($project);
+
+        return $this->retryResponse(
+            $request,
+            true,
+            'Website generation has been restarted.',
+            200,
+            'success',
+            [
+                'project_id' => $project->id,
+                'status' => ProjectStatus::Pending->value,
+            ]
+        );
+    }
+
+    /**
+     * @param  array<string, mixed>  $extra
+     */
+    private function retryResponse(
+        Request $request,
+        bool $success,
+        string $message,
+        int $statusCode,
+        string $toastType,
+        array $extra = []
+    ): JsonResponse|RedirectResponse {
+        if ($request->expectsJson()) {
+            return response()->json([
+                'success' => $success,
+                'message' => $message,
+                ...$extra,
+            ], $statusCode);
+        }
+
+        Inertia::flash('toast', ['type' => $toastType, 'message' => $message]);
+
+        return back();
     }
 
     public function edit(Project $project)

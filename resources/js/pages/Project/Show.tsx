@@ -1,7 +1,15 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { Head, Link, setLayoutProps, usePage, useForm, router } from '@inertiajs/react';
+import { retryGeneration } from '@/actions/App/Http/Controllers/GenerateAiPromtPage';
+import {
+    getGenerationStageText,
+    isProjectGenerating,
+    isProjectGenerationFailed,
+} from '@/lib/project-status';
 import {
     ChevronLeft,
+    AlertCircle,
+    Loader2,
     MonitorSmartphone,
     Laptop,
     Tablet,
@@ -136,7 +144,32 @@ export default function ProjectShow({ project }: { project: ProjectData }) {
 
     const isDeployed = project.deployment_status === 'deployed' || project.status === 'deployed';
     const isDeploying = project.deployment_status === 'deploying';
+    const isGenerating = !isDeployed && !isDeploying && isProjectGenerating(project.status);
+    const isFailed = !isDeployed && !isDeploying && isProjectGenerationFailed(project.status);
     const isLocked = isDeployed || isDeploying;
+    const [isRetryingGeneration, setIsRetryingGeneration] = useState<boolean>(false);
+
+    useEffect(() => {
+        if (!isGenerating) return;
+
+        const interval = setInterval(() => {
+            router.reload({ only: ['project'] });
+        }, 4000);
+
+        return () => clearInterval(interval);
+    }, [isGenerating]);
+
+    const handleRetryGeneration = () => {
+        router.post(
+            retryGeneration(project.id).url,
+            {},
+            {
+                preserveScroll: true,
+                onStart: () => setIsRetryingGeneration(true),
+                onFinish: () => setIsRetryingGeneration(false),
+            },
+        );
+    };
 
     const liveUrl = getPublicLiveUrl(project);
     const assetsList = project.project_assets || project.projectAssets || [];
@@ -479,6 +512,16 @@ export default function ProjectShow({ project }: { project: ProjectData }) {
                                             <RotateCw className="w-3.5 h-3.5 animate-spin" />
                                             Deploying...
                                         </span>
+                                    ) : isGenerating ? (
+                                        <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-sky-500/15 text-sky-600 dark:text-sky-400 border border-sky-500/30">
+                                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                            Generating...
+                                        </span>
+                                    ) : isFailed ? (
+                                        <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-red-500/15 text-red-600 dark:text-red-400 border border-red-500/30">
+                                            <AlertCircle className="w-3.5 h-3.5" />
+                                            Generation Failed
+                                        </span>
                                     ) : (
                                         <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${
                                             project.status === 'completed'
@@ -659,6 +702,52 @@ export default function ProjectShow({ project }: { project: ProjectData }) {
                             <span className="text-xs font-mono text-indigo-500 bg-indigo-500/10 px-2.5 py-1 rounded">
                                 Status: Building
                             </span>
+                        </div>
+                    )}
+
+                    {/* GENERATION IN-PROGRESS BANNER */}
+                    {isGenerating && (
+                        <div className="rounded-xl border border-sky-500/30 bg-sky-500/5 p-4 flex items-center justify-between gap-4">
+                            <div className="flex items-center gap-3">
+                                <div className="w-9 h-9 rounded-lg bg-sky-500/10 flex items-center justify-center shrink-0">
+                                    <Loader2 className="w-5 h-5 text-sky-600 dark:text-sky-400 animate-spin" />
+                                </div>
+                                <div>
+                                    <h4 className="text-sm font-semibold text-foreground">Website Generation in Progress</h4>
+                                    <p className="text-xs text-muted-foreground">
+                                        {getGenerationStageText(project.status)}
+                                    </p>
+                                </div>
+                            </div>
+                            <span className="text-xs font-mono text-sky-600 dark:text-sky-400 bg-sky-500/10 px-2.5 py-1 rounded shrink-0">
+                                Generating
+                            </span>
+                        </div>
+                    )}
+
+                    {/* GENERATION FAILED BANNER */}
+                    {isFailed && (
+                        <div className="rounded-xl border border-red-500/30 bg-red-500/5 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                            <div className="flex items-center gap-3">
+                                <div className="w-9 h-9 rounded-lg bg-red-500/10 flex items-center justify-center shrink-0">
+                                    <AlertCircle className="w-5 h-5 text-red-600 dark:text-red-400" />
+                                </div>
+                                <div>
+                                    <h4 className="text-sm font-semibold text-foreground">Website Generation Failed</h4>
+                                    <p className="text-xs text-muted-foreground">
+                                        Something went wrong while generating this project. You can restart the generation below.
+                                    </p>
+                                </div>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={handleRetryGeneration}
+                                disabled={isRetryingGeneration}
+                                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-red-600 hover:bg-red-700 text-white shadow-sm transition-colors disabled:opacity-50 shrink-0 cursor-pointer"
+                            >
+                                <RotateCw className={`w-3.5 h-3.5 ${isRetryingGeneration ? 'animate-spin' : ''}`} />
+                                {isRetryingGeneration ? 'Restarting...' : 'Restart Generation'}
+                            </button>
                         </div>
                     )}
 

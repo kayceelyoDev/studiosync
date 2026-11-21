@@ -2,12 +2,14 @@
 
 namespace App\Jobs;
 
+use App\Enums\ProjectStatus;
 use App\Models\Project;
 use App\Services\GeneratePromptServices;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
+use Throwable;
 
 class AssembleWebsiteJob implements ShouldQueue
 {
@@ -56,9 +58,24 @@ class AssembleWebsiteJob implements ShouldQueue
             $services->saveWithLayoutRepair($project, $assembledHtml, $this->parsed);
         } catch (\Exception $e) {
             Log::error('Exception during website assembly: '.$e->getMessage());
-            $project->update(['status' => 'failed']);
+            $project->update(['status' => ProjectStatus::Failed->value]);
 
             throw $e;
         }
+    }
+
+    /**
+     * Ensure failed assembly jobs mark the project as failed.
+     */
+    public function failed(?Throwable $exception): void
+    {
+        Log::error('AssembleWebsiteJob failed.', [
+            'project_id' => $this->projectId,
+            'error' => $exception?->getMessage(),
+        ]);
+
+        Project::where('id', $this->projectId)->update([
+            'status' => ProjectStatus::Failed->value,
+        ]);
     }
 }

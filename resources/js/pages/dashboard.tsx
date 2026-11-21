@@ -1,6 +1,12 @@
-import React, { useState, useMemo } from 'react';
-import { Head, Link } from '@inertiajs/react';
+import React, { useState, useMemo, useEffect } from 'react';
+import { Head, Link, router } from '@inertiajs/react';
 import { dashboard } from '@/routes';
+import { retryGeneration } from '@/actions/App/Http/Controllers/GenerateAiPromtPage';
+import {
+    getGenerationStageText,
+    isProjectGenerating,
+    isProjectGenerationFailed,
+} from '@/lib/project-status';
 import {
     Plus,
     LayoutTemplate,
@@ -12,7 +18,10 @@ import {
     Copy,
     Check,
     Edit3,
-    ArrowRight
+    ArrowRight,
+    Loader2,
+    AlertCircle,
+    RotateCw,
 } from 'lucide-react';
 
 interface Project {
@@ -31,6 +40,41 @@ export default function Dashboard({ projects = [] }: { projects?: Project[] }) {
     const [statusFilter, setStatusFilter] = useState<'all' | 'deployed' | 'draft'>('all');
     const [sortBy, setSortBy] = useState<'newest' | 'oldest' | 'name'>('newest');
     const [copiedId, setCopiedId] = useState<number | null>(null);
+    const [retryingId, setRetryingId] = useState<number | null>(null);
+
+    const hasGeneratingProjects = useMemo(
+        () =>
+            projects.some(
+                (p) =>
+                    p.deployment_status !== 'deployed' &&
+                    p.status !== 'deployed' &&
+                    p.deployment_status !== 'deploying' &&
+                    isProjectGenerating(p.status),
+            ),
+        [projects],
+    );
+
+    useEffect(() => {
+        if (!hasGeneratingProjects) return;
+
+        const interval = setInterval(() => {
+            router.reload({ only: ['projects'] });
+        }, 4000);
+
+        return () => clearInterval(interval);
+    }, [hasGeneratingProjects]);
+
+    const handleRetryGeneration = (projectId: number) => {
+        router.post(
+            retryGeneration(projectId).url,
+            {},
+            {
+                preserveScroll: true,
+                onStart: () => setRetryingId(projectId),
+                onFinish: () => setRetryingId(null),
+            },
+        );
+    };
 
     // Compute summary metrics
     const stats = useMemo(() => {
@@ -220,6 +264,9 @@ export default function Dashboard({ projects = [] }: { projects?: Project[] }) {
                         {filteredProjects.map((project) => {
                             const isDeployed = project.deployment_status === 'deployed' || project.status === 'deployed';
                             const isDeploying = project.deployment_status === 'deploying';
+                            const isGenerating = !isDeployed && !isDeploying && isProjectGenerating(project.status);
+                            const isFailed = !isDeployed && !isDeploying && isProjectGenerationFailed(project.status);
+                            const isRetrying = retryingId === project.id;
                             const liveUrl = project.project_url || (project.vercel_project_name ? `https://${project.vercel_project_name}.vercel.app` : null);
 
                             return (
@@ -253,6 +300,16 @@ export default function Dashboard({ projects = [] }: { projects?: Project[] }) {
                                             <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium bg-indigo-500/15 text-indigo-500 border border-indigo-500/30">
                                                 <Rocket className="w-3 h-3 animate-spin" />
                                                 Deploying
+                                            </span>
+                                        ) : isGenerating ? (
+                                            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-sky-500/15 text-sky-600 dark:text-sky-400 border border-sky-500/30">
+                                                <Loader2 className="w-3 h-3 animate-spin" />
+                                                Generating
+                                            </span>
+                                        ) : isFailed ? (
+                                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium bg-red-500/15 text-red-600 dark:text-red-400 border border-red-500/30">
+                                                <AlertCircle className="w-3 h-3" />
+                                                Failed
                                             </span>
                                         ) : (
                                             <span className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-medium bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20">
@@ -288,6 +345,16 @@ export default function Dashboard({ projects = [] }: { projects?: Project[] }) {
                                                         )}
                                                     </button>
                                                 </div>
+                                            ) : isGenerating ? (
+                                                <div className="text-xs text-sky-700 dark:text-sky-300 mb-4 p-2 rounded-lg bg-sky-500/10 border border-sky-500/20 flex items-center gap-2">
+                                                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                                                    <span className="truncate">{getGenerationStageText(project.status)}</span>
+                                                </div>
+                                            ) : isFailed ? (
+                                                <div className="text-xs text-red-700 dark:text-red-300 mb-4 p-2 rounded-lg bg-red-500/10 border border-red-500/20 flex items-center gap-2">
+                                                    <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                                                    <span>Generation failed. Restart to try again.</span>
+                                                </div>
                                             ) : (
                                                 <div className="text-xs text-muted-foreground mb-4 italic p-2 rounded-lg bg-muted/40 border border-border/40">
                                                     Ready for deployment
@@ -301,6 +368,20 @@ export default function Dashboard({ projects = [] }: { projects?: Project[] }) {
                                                 <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
                                                     <Lock className="w-3 h-3" /> Locked
                                                 </span>
+                                            ) : isGenerating ? (
+                                                <span className="inline-flex items-center gap-1.5 text-xs text-sky-600 dark:text-sky-400 font-medium">
+                                                    <Loader2 className="w-3 h-3 animate-spin" /> Generating...
+                                                </span>
+                                            ) : isFailed ? (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => handleRetryGeneration(project.id)}
+                                                    disabled={isRetrying}
+                                                    className="inline-flex items-center gap-1 text-xs font-semibold text-red-600 dark:text-red-400 hover:underline disabled:opacity-50 cursor-pointer"
+                                                >
+                                                    <RotateCw className={`w-3 h-3 ${isRetrying ? 'animate-spin' : ''}`} />
+                                                    {isRetrying ? 'Restarting...' : 'Restart Generation'}
+                                                </button>
                                             ) : (
                                                 <Link
                                                     href={`/projects/${project.id}/edit`}

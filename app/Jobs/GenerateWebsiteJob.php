@@ -2,12 +2,14 @@
 
 namespace App\Jobs;
 
+use App\Enums\ProjectStatus;
 use App\Models\Project;
 use App\Services\GeneratePromptServices;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Log;
+use Throwable;
 
 class GenerateWebsiteJob implements ShouldQueue
 {
@@ -88,8 +90,23 @@ class GenerateWebsiteJob implements ShouldQueue
             })
             ->catch(function () use ($projectId) {
                 Log::error('Website generation batch failed.', ['project_id' => $projectId]);
-                Project::where('id', $projectId)->update(['status' => 'failed']);
+                Project::where('id', $projectId)->update(['status' => ProjectStatus::Failed->value]);
             })
             ->dispatch();
+    }
+
+    /**
+     * Ensure failed jobs update the project status when retries are exhausted or timed out.
+     */
+    public function failed(?Throwable $exception): void
+    {
+        Log::error('GenerateWebsiteJob failed.', [
+            'project_id' => $this->project->id,
+            'error' => $exception?->getMessage(),
+        ]);
+
+        Project::where('id', $this->project->id)->update([
+            'status' => ProjectStatus::Failed->value,
+        ]);
     }
 }
