@@ -14,6 +14,6 @@ jobs:
     steps:
       - name: Pull latest and deploy
         run: |
-          cd /path/to/your/studiosync
+          cd /home/kent5368/studiosync
           git pull origin main
           ./deploy.sh
